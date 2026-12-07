@@ -50,7 +50,8 @@ def parse_submit(payload):
 
 
 def set_fingerprint(sheet_size, total_pages, scale=48):
-    """Identify a set by its sheet size, page count, and scale."""
+    """Stable identity for an uploaded set. Two uploads of the same set must
+    fingerprint the same way or the measurement memo never hits."""
     raw = "{}|{}|{}".format(sheet_size, int(total_pages), int(scale))
     return hashlib.sha1(raw.encode("ascii")).hexdigest()[:16]
 

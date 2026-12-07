@@ -12,6 +12,19 @@ The sheet letter advanced every 100 pages and the number repeated every 99, so t
 
 The renderer also left page count out of the bytes it sent to vision. Page 1 of the 199- and 200-page sets shared an input and both measured **191.30 sq ft** with the same sheet size and scale. With page count in the input, they measured **292.15** and **265.54 sq ft** respectively. The original test rendered one page twice, so it never compared different pages or sets.
 
+## Retries counted the same page more than once
+
+Each delivery had a different receipt. A failed progress publish came after the result and counter were written, so retrying the page could add another row. Larger jobs made more publish calls and had more chances to hit this. The original receipt test checks for different IDs, and the smoke tests mock progress. The replay test checks that two different receipts still store one result.
+
+The worker keeps the first result for each job page and saves the result, page status, and counter in one transaction. It publishes progress after that commit and logs a failed notification. The saved state is available through the job status API. Jobs with existing duplicate rows need a fresh run to recalculate their totals.
+
+| Case | Before | After |
+| --- | --- | --- |
+| One failed publish on a 10 sq ft page | 2 rows, 20 sq ft | 1 row, 10 sq ft |
+| Progress topic unavailable throughout | 4 rows, 40 sq ft, page failed | 1 row, 10 sq ft, page done |
+| Replay after clearing the memo | 2 rows, 35 sq ft, 2 vision calls | 1 row, 10 sq ft, 1 vision call |
+| Counter write fails after inserting the result | 1 row, 0 pages done | 0 rows, 0 pages done |
+
 ## Ruled out
 
 - **Adding up the stored areas.** The eight stored areas summed to 2,216.70 sq ft on the starter, exactly what `job_total` returned. The wrong values were already in the page results.
@@ -40,7 +53,11 @@ check_revision f7dcec7 "$cache_test"
 check_revision f7dcec7 \
   tests/test_worker.py::test_large_set_renders_distinct_pages \
   tests/test_worker.py::test_page_count_changes_the_rendered_drawing
+check_revision 3ecb36b \
+  tests/test_worker.py::test_replayed_page_keeps_the_first_result \
+  tests/test_worker.py::test_progress_failure_keeps_the_page_done \
+  tests/test_worker.py::test_result_rolls_back_if_updating_the_job_fails
 (cd "$project" && python -B -m pytest -q -p no:cacheprovider)
 ```
 
-The cache test failed on `18f1a46` and passed on `f7dcec7`. Both renderer tests failed on `f7dcec7`. With both fixes applied, all 31 tests pass.
+The cache test failed on `18f1a46` and passed on `f7dcec7`. Both renderer tests failed on `f7dcec7`. All three replay and failure tests failed on `3ecb36b`. With the fixes applied, all 34 tests pass.

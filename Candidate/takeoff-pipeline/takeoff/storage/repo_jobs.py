@@ -40,14 +40,10 @@ def exists(db, job_id):
 
 def increment_done(db, job_id):
     """Advance the job's completed-page counter by one."""
-    with db.tx() as cur:
-        (current,) = cur.execute(
-            "SELECT pages_done FROM jobs WHERE job_id = ?", (job_id,)
-        ).fetchone()
-        cur.execute(
-            "UPDATE jobs SET pages_done = ?, updated_at = ? WHERE job_id = ?",
-            (current + 1, clock.stamp(), job_id),
-        )
+    db.execute(
+        "UPDATE jobs SET pages_done = pages_done + 1, updated_at = ? WHERE job_id = ?",
+        (clock.stamp(), job_id),
+    )
 
 
 def increment_failed(db, job_id):

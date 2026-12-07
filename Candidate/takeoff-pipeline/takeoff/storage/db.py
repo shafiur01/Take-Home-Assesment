@@ -60,8 +60,10 @@ class Database(object):
             try:
                 yield cur
                 self._conn.commit()
-            except BaseException:
+            except BaseException as exc:
                 self._conn.rollback()
+                if isinstance(exc, sqlite3.OperationalError) and "locked" in str(exc):
+                    raise StorageBusy(str(exc)) from exc
                 raise
             finally:
                 cur.close()
