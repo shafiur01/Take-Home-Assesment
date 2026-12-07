@@ -37,6 +37,22 @@ def test_render_is_stable_for_the_same_page():
     assert render.render_page(job, 4).data == render.render_page(job, 4).data
 
 
+def test_large_set_renders_distinct_pages():
+    job = build_job("large-set", 500)
+    pages = [
+        render.render_page(job, page_no)
+        for page_no in range(1, job.total_pages + 1)
+        if page_no % render.CORRUPT_EVERY != 0
+    ]
+    assert len({page.data for page in pages}) == len(pages)
+
+
+def test_page_count_changes_the_rendered_drawing():
+    shorter = build_job("short-set", 199)
+    longer = build_job("long-set", 200)
+    assert render.render_page(shorter, 1).data != render.render_page(longer, 1).data
+
+
 def test_receipts_are_unique_per_invocation():
     """Two deliveries of the same page must not collide in the results
     table, otherwise the second delivery is silently dropped."""
