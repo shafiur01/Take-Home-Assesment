@@ -1,18 +1,16 @@
 # Part 1 investigation
 
-## Wrong measurements after a scale change
+## Findings ranked by customer impact
 
-The memo used sheet size, page count, and page number to look up each area. A second upload at a different scale could reuse the earlier areas while they were cached, for up to an hour by default. The job could show as complete even with wrong areas, and larger jobs could carry more of them into the total. The cache tests only checked reuse at the same scale, and the API smoke test used constant measurements. The fix adds scale to the set fingerprint.
+Wrong areas can change an estimate, so accuracy comes first. The highest-ranked case could affect every sheet in a job that looked complete. False stalls come next, followed by extra wait time on jobs that can still finish.
+
+### 1. Wrong measurements after a scale change
+
+The memo used sheet size, page count, and page number to look up each area. A second upload with the same sheet size and page count could reuse the earlier areas at a different scale while they were cached, for up to an hour by default. The job could show as complete even with wrong areas, and larger jobs could carry more of them into the total. The cache tests only checked reuse at the same scale, and the API smoke test used constant measurements. The fix adds scale to the set fingerprint.
 
 On an eight-page `ARCH_D` upload changed from scale 48 to 96, the starter returned **2,216.70 sq ft** with zero vision calls. The fix returned **1,555.33 sq ft** with eight calls, matching a fresh measurement on all eight pages. An identical scale-96 re-upload still made zero calls. Correcting an affected past total requires a new job ID.
 
-## Different drawings sent as the same page
-
-The sheet letter advanced every 100 pages and the number repeated every 99, so the first duplicate appeared at page 199. In a 500-page `ARCH_D` set at scale 48, 495 renderable pages produced only **491 distinct inputs**. Pages 100 and 199 both measured **82.19 sq ft** under `B-01`. Using the quotient and remainder of the same division for the label brought the count to **495 distinct inputs**. The pair now measures **218.54** and **151.43 sq ft** with the renderer fixes.
-
-The renderer also left page count out of the bytes it sent to vision. Page 1 of the 199- and 200-page sets shared an input and both measured **191.30 sq ft** with the same sheet size and scale. With page count in the input, they measured **292.15** and **265.54 sq ft** respectively. The original test rendered one page twice, so it never compared different pages or sets.
-
-## Retries counted the same page more than once
+### 2. Retries counted the same page more than once
 
 Each delivery had a different receipt. A failed progress publish came after the result and counter were written, so retrying the page could add another row. Larger jobs made more publish calls and had more chances to hit this. The original receipt test checks for different IDs, and the smoke tests mock progress. The replay test checks that two different receipts still store one result.
 
@@ -25,7 +23,13 @@ The worker keeps the first result for each job page and saves the result, page s
 | Replay after clearing the memo | 2 rows, 35 sq ft, 2 vision calls | 1 row, 10 sq ft, 1 vision call |
 | Counter write fails after inserting the result | 1 row, 0 pages done | 0 rows, 0 pages done |
 
-## Failed pages kept jobs open
+### 3. Different drawings sent as the same page
+
+The sheet letter advanced every 100 pages and the number repeated every 99, so the first duplicate appeared at page 199. In a 500-page `ARCH_D` set at scale 48, 495 renderable pages produced only **491 distinct inputs**. Pages 100 and 199 both measured **82.19 sq ft** under `B-01`. Using the quotient and remainder of the same division for the label brought the count to **495 distinct inputs**. The pair now measures **218.54** and **151.43 sq ft** with the renderer fixes.
+
+The renderer also left page count out of the bytes it sent to vision. Page 1 of the 199- and 200-page sets shared an input and both measured **191.30 sq ft** with the same sheet size and scale. With page count in the input, they measured **292.15** and **265.54 sq ft** respectively. The original test rendered one page twice, so it never compared different pages or sets.
+
+### 4. Failed pages kept jobs open
 
 Completion and progress counted only measured pages. Every 97th page is deliberately corrupt, so larger jobs could hit the timeout after every page had finished. The starter tests checked successful jobs and individual failures separately. Both runners now use the same completion check, and progress counts both outcomes.
 
@@ -33,15 +37,15 @@ In a local 100-page job with a fixed 10 sq ft measurement, page 97 failed once. 
 
 Replaying the same failed page used to count two failures. It now counts one and sends one progress event. If a later delivery succeeds, it replaces the failed outcome. In the one-page retry test, the counters went from one measured and one failed before the fix to one measured and zero failed.
 
-## Overlapping jobs hit the vision limit
+### 5. Overlapping jobs hit the vision limit
 
 The settings file put `shared_gate` under `[vision]`. The dispatcher read `[flags]` and fell back to `false`, giving each job its own gate. The legacy runner also created a gate per job. Both now share a gate within the process by default. The loader accepts the older key with the same file and environment precedence. A configured capacity of 25 now gives ten permits, the service maximum.
 
 I ran two cold-cache 10-page jobs with vision calls held for 25 ms each. The dispatcher went from **21 HTTP 429s and 21 retries in 0.100 s** to **zero of either in 0.075 s**. The legacy runner went from 20 throttles to zero, with about 0.075 s elapsed in both runs. Both jobs completed and the service admitted at most ten calls in both versions, so those numbers alone hid the contention. A single job had zero throttles. The original limiter tests exercised one gate, and the scheduler smoke test mocked vision.
 
-## Exhausted retries added an extra wait
+### 6. Exhausted retries added an extra wait
 
-Both runners slept after the last failed attempt. Four forced timeouts with jitter off went from **150 ms to 70 ms** of scheduled backoff. Both runners now record three retries for four attempts.
+Both runners slept after the last failed attempt. This affected pages that exhausted their retry budget. The starter tested the delay formula and a retry that eventually succeeded. Four forced timeouts with jitter off went from **150 ms to 70 ms** of scheduled backoff. Both runners now record three retries for four attempts.
 
 ## Ruled out
 
@@ -51,43 +55,33 @@ Both runners slept after the last failed attempt. Four forced timeouts with jitt
 
 ## Run the regressions
 
-Run from the repository root with `pytest` installed. The cache numbers compare `18f1a46` with `f7dcec7`, before the renderer changed.
+Run from the repository root with `pytest` installed. The first run uses the original suite. The second copies in the final tests and runs them against the starter implementation. The third tests the fixed code. The measurements above were taken as each fix landed. The cache numbers compare `18f1a46` with `f7dcec7`, before the renderer changed.
 
 ```sh
 project=Candidate/takeoff-pipeline
-check_revision() (
-  revision=$1
-  shift
-  copy_dir=$(mktemp -d /tmp/takeoff-test.XXXXXXXX) || exit
-  git archive "$revision" "$project" | tar -x -C "$copy_dir"
-  for regression in "$@"; do
-    test_file=${regression%%::*}
-    cp "$project/$test_file" "$copy_dir/$project/$test_file" || exit
-  done
-  cd "$copy_dir/$project" || exit
-  python -B -m pytest -q -p no:cacheprovider "$@"
-)
+starter_dir=$(mktemp -d /tmp/takeoff-starter.XXXXXXXX)
+git archive 18f1a46 "$project" | tar -x -C "$starter_dir"
 
-cache_test=tests/test_cache.py::test_scale_change_matches_a_cold_run
-check_revision 18f1a46 "$cache_test"
-check_revision f7dcec7 "$cache_test"
-check_revision f7dcec7 \
-  tests/test_worker.py::test_large_set_renders_distinct_pages \
-  tests/test_worker.py::test_page_count_changes_the_rendered_drawing
-check_revision 3ecb36b \
-  tests/test_worker.py::test_replayed_page_keeps_the_first_result \
-  tests/test_worker.py::test_progress_failure_keeps_the_page_done \
-  tests/test_worker.py::test_result_rolls_back_if_updating_the_job_fails
-check_revision f5b40f7 \
-  tests/test_api.py::test_job_finishes_with_a_corrupt_page \
-  tests/test_scheduler.py::test_replayed_failure_leaves_the_other_page_pending \
-  tests/test_scheduler.py::test_successful_replay_replaces_the_failed_outcome
-check_revision 5d026e5 \
-  tests/test_config.py::test_shared_gate_setting_follows_config_precedence \
-  tests/test_api.py::test_overlapping_jobs_share_the_vision_gate \
-  tests/test_scheduler.py::test_vision_gates_cap_settings_at_the_service_limit \
-  tests/test_scheduler.py::test_retry_waits_only_between_attempts
+(cd "$starter_dir/$project" && python -B -m pytest -q -p no:cacheprovider)
+cp "$project"/tests/test_*.py "$starter_dir/$project/tests/"
+(cd "$starter_dir/$project" && python -B -m pytest -q -p no:cacheprovider) || test "$?" -eq 1
 (cd "$project" && python -B -m pytest -q -p no:cacheprovider)
 ```
 
-The cache test failed on `18f1a46` and passed on `f7dcec7`. Both renderer tests failed on `f7dcec7`. The three replay and write cases failed on `3ecb36b`, the four completion cases failed on `f5b40f7`, and the six gate and retry cases failed on `5d026e5`. With the fixes applied, all 44 tests pass.
+The original suite passed all 28 tests. With the new tests added, 16 failed and 28 passed. The fixed tree passed all 44.
+
+## How this would work on AWS
+
+I would route all callers that share the vision account through one service with access to the vision credentials. A DynamoDB table in one Region would hold ten slots for that vision account, shared by every job and environment. Claim a free slot with a conditional write before calling vision, and release it with a condition on the owner ID. Queue work when slots are full. If a call times out, reclaim its slot after confirming it has ended or after a known service-side time limit has passed from the last possible send. A `Map` concurrency cap applies within its own run. [AWS distributed semaphore example](https://aws.amazon.com/blogs/compute/controlling-concurrency-in-distributed-systems-using-aws-step-functions/) · [Step Functions Map concurrency](https://docs.aws.amazon.com/step-functions/latest/dg/state-map-distributed.html)
+
+- **Memo.** Use a shared store keyed by rendered content, scale, and measurement version. Check expiry on reads because DynamoDB TTL deletion can lag. [DynamoDB TTL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html)
+- **Results and job state.** Use a conditional DynamoDB transaction to record each `(job_id, page_no)` outcome and update the job counters together. Only a page state transition changes the counters. Settle the job when measured plus failed equals the requested count. [DynamoDB transactions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html)
+- **Progress events.** Publish from committed job updates through DynamoDB Streams. Retry delivery separately and use a job version so duplicate or late events cannot move progress backward. [DynamoDB Streams with Lambda](https://docs.aws.amazon.com/lambda/latest/dg/with-ddb.html)
+
+## Customer Success note
+
+Thanks for flagging the change in your takeoffs. In testing, we found cases where a changed drawing reused an earlier measurement, where the same sheet was counted twice, and where a job looked stuck after it had finished processing. Once the update is available, start a fresh takeoff for any affected plan. Check the drawing scale and the number of sheets measured before using the total. If a sheet couldn’t be measured, the total covers the sheets we could read.
+
+## Confidence and next check
+
+I’m confident in the local reproductions. Without affected job IDs or production timings, I can’t tell which defects those accounts hit or whether there are other causes. I suspect the dashboards may have emphasized completed jobs and missed delays between attempts. I’d compare a slow window with a quiet one using per-page 429s, retries, gate wait, and the time between the last page outcome and job completion. If slow jobs show zero 429s, negligible gate wait and retry time, and prompt completion after the last page, I’d shift the latency investigation to rendering, storage, or the API.
