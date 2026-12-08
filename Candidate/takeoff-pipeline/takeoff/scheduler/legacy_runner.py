@@ -13,7 +13,8 @@ from ..config import settings
 from ..core.errors import PermanentError, TransientError
 from ..services import vision
 from ..storage import repo_jobs, repo_pages
-from ..workers import handler
+from ..workers import handler, progress
+from . import completion
 
 MAX_ATTEMPTS = 4
 POOL_SIZE = 24
@@ -34,8 +35,9 @@ def _run_page(db, job, page_no, gate):
             break
         except TransientError:
             time.sleep(0.01 * (2 ** (attempt - 1)))
-    repo_pages.set_status(db, job.job_id, page_no, "failed")
-    repo_jobs.increment_failed(db, job.job_id)
+    row = repo_pages.mark_failed(db, job.job_id, page_no)
+    if row is not None:
+        progress.publish_for_page(row, page_no)
     return False
 
 
@@ -59,12 +61,4 @@ def start_and_wait(db, job, create=True):
 
     threading.Thread(target=submit_all, daemon=True).start()
 
-    deadline = time.time() + settings.scheduler.completion_timeout_s
-    while time.time() < deadline:
-        row = repo_jobs.get(db, job.job_id)
-        if row["pages_done"] == row["total_pages"]:
-            repo_jobs.set_status(db, job.job_id, "complete")
-            return repo_jobs.get(db, job.job_id)
-        time.sleep(0.02)
-    repo_jobs.set_status(db, job.job_id, "stuck")
-    return repo_jobs.get(db, job.job_id)
+    return completion.wait_for_settle(db, job.job_id, settings.scheduler.completion_timeout_s, 0.02)

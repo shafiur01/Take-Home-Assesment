@@ -2,6 +2,7 @@ from datetime import datetime
 
 from ..config import settings
 from ..core import units
+from ..storage import repo_jobs
 
 
 def iso_utc(stamp):
@@ -12,7 +13,7 @@ def iso_utc(stamp):
 def progress_pct(row):
     if row["total_pages"] <= 0:
         return 0.0
-    pct = 100.0 * row["pages_done"] / row["total_pages"]
+    pct = 100.0 * repo_jobs.pages_finished(row) / row["total_pages"]
     return min(100.0, round(pct, 1))
 
 

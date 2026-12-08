@@ -7,7 +7,6 @@ Raises on any failure; the scheduler decides whether to retry.
 
 from ..cache import memo
 from ..config import flags
-from ..core.errors import ProgressPublishError
 from ..services import vision_client
 from ..storage import repo_jobs, repo_pages, repo_results
 from ..util.logging import get_logger
@@ -51,14 +50,12 @@ def process_page(db, ctx):
                 raise RuntimeError("receipt already used for a different page")
             return existing
 
-        repo_jobs.increment_done(cur, job_id)
+        page = repo_pages.get(db, job_id, page_no)
+        was_failed = page is not None and page["status"] == "failed"
+        repo_jobs.increment_done(cur, job_id, was_failed=was_failed)
         repo_pages.set_status(cur, job_id, page_no, "done")
         row = repo_jobs.get(db, job_id)
 
-    try:
-        progress.publish(job_id, page_no, row["pages_done"], row["total_pages"])
-    except ProgressPublishError as exc:
-        log.warning("could not publish progress for job %s page %s (%s)", job_id, page_no, exc)
-
+    progress.publish_for_page(row, page_no)
     log.debug("page %s/%s done (attempt %s)", job_id, page_no, ctx.attempt)
     return measurement

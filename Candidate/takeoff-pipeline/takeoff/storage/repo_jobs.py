@@ -11,6 +11,10 @@ def _row(values):
     return dict(zip(_COLUMNS, values))
 
 
+def pages_finished(row):
+    return row["pages_done"] + row["pages_failed"]
+
+
 def create(db, job):
     now = clock.stamp()
     with db.tx() as cur:
@@ -38,23 +42,20 @@ def exists(db, job_id):
     return db.query_one("SELECT 1 FROM jobs WHERE job_id = ?", (job_id,)) is not None
 
 
-def increment_done(db, job_id):
+def increment_done(db, job_id, *, was_failed=False):
     """Advance the job's completed-page counter by one."""
     db.execute(
-        "UPDATE jobs SET pages_done = pages_done + 1, updated_at = ? WHERE job_id = ?",
-        (clock.stamp(), job_id),
+        "UPDATE jobs SET pages_done = pages_done + 1, "
+        "pages_failed = MAX(0, pages_failed - ?), updated_at = ? WHERE job_id = ?",
+        (int(was_failed), clock.stamp(), job_id),
     )
 
 
 def increment_failed(db, job_id):
-    with db.tx() as cur:
-        (current,) = cur.execute(
-            "SELECT pages_failed FROM jobs WHERE job_id = ?", (job_id,)
-        ).fetchone()
-        cur.execute(
-            "UPDATE jobs SET pages_failed = ?, updated_at = ? WHERE job_id = ?",
-            (current + 1, clock.stamp(), job_id),
-        )
+    db.execute(
+        "UPDATE jobs SET pages_failed = pages_failed + 1, updated_at = ? WHERE job_id = ?",
+        (clock.stamp(), job_id),
+    )
 
 
 def set_status(db, job_id, status):

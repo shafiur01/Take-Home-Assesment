@@ -25,6 +25,14 @@ The worker keeps the first result for each job page and saves the result, page s
 | Replay after clearing the memo | 2 rows, 35 sq ft, 2 vision calls | 1 row, 10 sq ft, 1 vision call |
 | Counter write fails after inserting the result | 1 row, 0 pages done | 0 rows, 0 pages done |
 
+## Failed pages kept jobs open
+
+Completion and progress counted only measured pages. Every 97th page is deliberately corrupt, so larger jobs could hit the timeout after every page had finished. The starter tests checked successful jobs and individual failures separately. Both runners now use the same completion check, and progress counts both outcomes.
+
+In a local 100-page job with a fixed 10 sq ft measurement, page 97 failed once. The job went from **stuck at 99% after 20.001 seconds** to **complete at 100% after 0.027 seconds**. The partial total was 990 sq ft across 99 measured pages.
+
+Replaying the same failed page used to count two failures. It now counts one and sends one progress event. If a later delivery succeeds, it replaces the failed outcome. In the one-page retry test, the counters went from one measured and one failed before the fix to one measured and zero failed.
+
 ## Ruled out
 
 - **Adding up the stored areas.** The eight stored areas summed to 2,216.70 sq ft on the starter, exactly what `job_total` returned. The wrong values were already in the page results.
@@ -39,10 +47,12 @@ project=Candidate/takeoff-pipeline
 check_revision() (
   revision=$1
   shift
-  test_file=${1%%::*}
   copy_dir=$(mktemp -d /tmp/takeoff-test.XXXXXXXX) || exit
   git archive "$revision" "$project" | tar -x -C "$copy_dir"
-  cp "$project/$test_file" "$copy_dir/$project/$test_file" || exit
+  for regression in "$@"; do
+    test_file=${regression%%::*}
+    cp "$project/$test_file" "$copy_dir/$project/$test_file" || exit
+  done
   cd "$copy_dir/$project" || exit
   python -B -m pytest -q -p no:cacheprovider "$@"
 )
@@ -57,7 +67,11 @@ check_revision 3ecb36b \
   tests/test_worker.py::test_replayed_page_keeps_the_first_result \
   tests/test_worker.py::test_progress_failure_keeps_the_page_done \
   tests/test_worker.py::test_result_rolls_back_if_updating_the_job_fails
+check_revision f5b40f7 \
+  tests/test_api.py::test_job_finishes_with_a_corrupt_page \
+  tests/test_scheduler.py::test_replayed_failure_leaves_the_other_page_pending \
+  tests/test_scheduler.py::test_successful_replay_replaces_the_failed_outcome
 (cd "$project" && python -B -m pytest -q -p no:cacheprovider)
 ```
 
-The cache test failed on `18f1a46` and passed on `f7dcec7`. Both renderer tests failed on `f7dcec7`. All three replay and failure tests failed on `3ecb36b`. With the fixes applied, all 34 tests pass.
+The cache test failed on `18f1a46` and passed on `f7dcec7`. Both renderer tests failed on `f7dcec7`. All three replay and write tests failed on `3ecb36b`, and all four completion cases failed on `f5b40f7`. With the fixes applied, all 38 tests pass.
