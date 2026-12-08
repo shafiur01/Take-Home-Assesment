@@ -33,10 +33,21 @@ In a local 100-page job with a fixed 10 sq ft measurement, page 97 failed once. 
 
 Replaying the same failed page used to count two failures. It now counts one and sends one progress event. If a later delivery succeeds, it replaces the failed outcome. In the one-page retry test, the counters went from one measured and one failed before the fix to one measured and zero failed.
 
+## Overlapping jobs hit the vision limit
+
+The settings file put `shared_gate` under `[vision]`. The dispatcher read `[flags]` and fell back to `false`, giving each job its own gate. The legacy runner also created a gate per job. Both now share a gate within the process by default. The loader accepts the older key with the same file and environment precedence. A configured capacity of 25 now gives ten permits, the service maximum.
+
+I ran two cold-cache 10-page jobs with vision calls held for 25 ms each. The dispatcher went from **21 HTTP 429s and 21 retries in 0.100 s** to **zero of either in 0.075 s**. The legacy runner went from 20 throttles to zero, with about 0.075 s elapsed in both runs. Both jobs completed and the service admitted at most ten calls in both versions, so those numbers alone hid the contention. A single job had zero throttles. The original limiter tests exercised one gate, and the scheduler smoke test mocked vision.
+
+## Exhausted retries added an extra wait
+
+Both runners slept after the last failed attempt. Four forced timeouts with jitter off went from **150 ms to 70 ms** of scheduled backoff. Both runners now record three retries for four attempts.
+
 ## Ruled out
 
 - **Adding up the stored areas.** The eight stored areas summed to 2,216.70 sq ft on the starter, exactly what `job_total` returned. The wrong values were already in the page results.
 - **Rejection of corrupt sheets.** The same five pages in the 500-page set were rejected before and after the renderer fix (97, 194, 291, 388, and 485). These are the fixture's expected failures.
+- **The shared semaphore.** Turning on the flag in the old dispatcher cut 21 throttles to zero in the same two-job test. The default configuration was selecting separate gates.
 
 ## Run the regressions
 
@@ -71,7 +82,12 @@ check_revision f5b40f7 \
   tests/test_api.py::test_job_finishes_with_a_corrupt_page \
   tests/test_scheduler.py::test_replayed_failure_leaves_the_other_page_pending \
   tests/test_scheduler.py::test_successful_replay_replaces_the_failed_outcome
+check_revision 5d026e5 \
+  tests/test_config.py::test_shared_gate_setting_follows_config_precedence \
+  tests/test_api.py::test_overlapping_jobs_share_the_vision_gate \
+  tests/test_scheduler.py::test_vision_gates_cap_settings_at_the_service_limit \
+  tests/test_scheduler.py::test_retry_waits_only_between_attempts
 (cd "$project" && python -B -m pytest -q -p no:cacheprovider)
 ```
 
-The cache test failed on `18f1a46` and passed on `f7dcec7`. Both renderer tests failed on `f7dcec7`. All three replay and write tests failed on `3ecb36b`, and all four completion cases failed on `f5b40f7`. With the fixes applied, all 38 tests pass.
+The cache test failed on `18f1a46` and passed on `f7dcec7`. Both renderer tests failed on `f7dcec7`. The three replay and write cases failed on `3ecb36b`, the four completion cases failed on `f5b40f7`, and the six gate and retry cases failed on `5d026e5`. With the fixes applied, all 44 tests pass.

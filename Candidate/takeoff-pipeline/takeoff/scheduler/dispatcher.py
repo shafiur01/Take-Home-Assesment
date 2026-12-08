@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ..config import flags, settings
 from ..core import retry
 from ..core.errors import PermanentError, TransientError
-from ..services import limiter, metrics
+from ..services import limiter, metrics, vision
 from ..storage import repo_pages
 from ..util.logging import get_logger
 from ..workers import handler, progress
@@ -24,8 +24,10 @@ def gate_for(job):
     """Concurrency gate the job's pages share while calling the vision
     service."""
     if flags.SHARED_GATE:
-        return limiter.shared("vision", settings.vision.max_in_flight)
-    return limiter.local(settings.scheduler.per_job_concurrency, name="job:" + job.job_id)
+        capacity = min(int(settings.vision.max_in_flight), vision.MAX_CONCURRENT)
+        return limiter.shared("vision", capacity)
+    capacity = min(int(settings.scheduler.per_job_concurrency), vision.MAX_CONCURRENT)
+    return limiter.local(capacity, name="job:" + job.job_id)
 
 
 def run_page(db, job, page_no, gate, policy):
@@ -39,6 +41,8 @@ def run_page(db, job, page_no, gate, policy):
             break
         except TransientError as exc:
             last_error = exc
+            if attempt == policy.max_attempts:
+                break
             metrics.incr("page.retry")
             time.sleep(backoff.delay(policy, attempt))
     log.info("page %s/%s failed: %s", job.job_id, page_no, last_error)

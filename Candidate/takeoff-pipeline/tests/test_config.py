@@ -30,3 +30,17 @@ def test_env_overrides_file(tmp_path):
 def test_unset_flag_defaults_off(tmp_path):
     s = loader.load(path=tmp_path / "missing.toml", environ={})
     assert s.section("flags").get("nope", False) is False
+
+
+def test_shared_gate_setting_follows_config_precedence(tmp_path):
+    config_path = tmp_path / "settings.toml"
+    assert loader.load(path=config_path, environ={}).flags.shared_gate is True
+
+    config_path.write_text("[vision]\nshared_gate = false\n")
+    assert loader.load(path=config_path, environ={}).flags.shared_gate is False
+    env = {"TAKEOFF_FLAGS__SHARED_GATE": "true"}
+    assert loader.load(path=config_path, environ=env).flags.shared_gate is True
+
+    config_path.write_text("[flags]\nshared_gate = true\n")
+    env = {"TAKEOFF_VISION__SHARED_GATE": "false"}
+    assert loader.load(path=config_path, environ=env).flags.shared_gate is False

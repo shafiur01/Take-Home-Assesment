@@ -1,12 +1,17 @@
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from takeoff.api.schemas import build_job
+from takeoff.config import flags
+from takeoff.config.loader import load
 from takeoff.core.errors import RenderError, VisionUnavailable
 from takeoff.core.models import Measurement
 from takeoff.core.retry import RetryPolicy
-from takeoff.scheduler import backoff, completion, dispatcher
+from takeoff.scheduler import backoff, completion, dispatcher, legacy_runner
 from takeoff.scheduler.orchestrator import run_job
-from takeoff.services import limiter
+from takeoff.services import limiter, metrics, vision
 from takeoff.storage import repo_jobs, repo_pages
 
 
@@ -24,6 +29,26 @@ def test_backoff_grows_and_is_capped():
     policy = RetryPolicy(max_attempts=6, base_s=0.1, cap_s=0.5, jitter=False)
     delays = [backoff.delay(policy, a) for a in range(1, 7)]
     assert delays == [0.1, 0.2, 0.4, 0.5, 0.5, 0.5]
+
+
+def test_vision_gates_cap_settings_at_the_service_limit(monkeypatch):
+    settings = load(environ={
+        "TAKEOFF_VISION__MAX_IN_FLIGHT": "25",
+        "TAKEOFF_SCHEDULER__PER_JOB_CONCURRENCY": "25",
+    })
+    monkeypatch.setattr(dispatcher, "settings", settings)
+    monkeypatch.setattr(limiter, "_registry", {})
+    first = build_job("gate-first", 1)
+    second = build_job("gate-second", 1)
+
+    monkeypatch.setattr(flags, "SHARED_GATE", True)
+    shared = dispatcher.gate_for(first)
+    assert shared is dispatcher.gate_for(second)
+
+    monkeypatch.setattr(flags, "SHARED_GATE", False)
+    local = dispatcher.gate_for(first)
+    assert local is not dispatcher.gate_for(second)
+    assert (shared.capacity, local.capacity) == (vision.MAX_CONCURRENT, vision.MAX_CONCURRENT)
 
 
 def test_permanent_errors_are_not_retried(db):
@@ -48,6 +73,28 @@ def test_transient_errors_are_retried_then_succeed(db):
         ok = dispatcher.run_page(db, job, 1, limiter.local(1), policy)
     assert ok is True
     assert invoke.call_count == 3
+
+
+@pytest.mark.parametrize("use_legacy_runner", [False, True], ids=["dispatcher", "legacy"])
+def test_retry_waits_only_between_attempts(db, monkeypatch, use_legacy_runner):
+    job = build_job(f"exhausted-{use_legacy_runner}", 1)
+    repo_jobs.create(db, job)
+    gate = limiter.local(1)
+    policy = RetryPolicy(max_attempts=4, base_s=0.01, cap_s=0.5, jitter=False)
+    sleeps = []
+    runner = legacy_runner if use_legacy_runner else dispatcher
+    monkeypatch.setattr(runner, "time", SimpleNamespace(sleep=sleeps.append))
+
+    with patch.object(runner.handler, "invoke", side_effect=VisionUnavailable("timeout")) as invoke:
+        if use_legacy_runner:
+            ok = legacy_runner._run_page(db, job, 1, gate)
+        else:
+            ok = dispatcher.run_page(db, job, 1, gate, policy)
+
+    assert ok is False
+    assert invoke.call_count == 4
+    assert sleeps == [0.01, 0.02, 0.04]
+    assert metrics.counter("page.retry") == 3
 
 
 def test_replayed_failure_leaves_the_other_page_pending(db):

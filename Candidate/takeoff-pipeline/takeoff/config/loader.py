@@ -111,6 +111,13 @@ def default_settings_path():
     return Path(__file__).resolve().parents[2] / "settings.toml"
 
 
+def _normalise_shared_gate(layer):
+    vision = layer.get("vision", {})
+    if "shared_gate" in vision:
+        layer.setdefault("flags", {}).setdefault("shared_gate", vision["shared_gate"])
+    return layer
+
+
 def load(path=None, environ=None):
     environ = os.environ if environ is None else environ
     if path is None:
@@ -119,9 +126,9 @@ def load(path=None, environ=None):
     data = copy.deepcopy(DEFAULTS)
     source = "defaults"
     if path.exists():
-        data = _deep_merge(data, toml_lite.load(path))
+        data = _deep_merge(data, _normalise_shared_gate(toml_lite.load(path)))
         source = str(path)
-    data = _deep_merge(data, _env_overrides(environ))
+    data = _deep_merge(data, _normalise_shared_gate(_env_overrides(environ)))
     return Settings(data, source)
 
 

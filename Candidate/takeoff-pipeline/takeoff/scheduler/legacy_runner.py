@@ -11,10 +11,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 from ..config import settings
 from ..core.errors import PermanentError, TransientError
-from ..services import vision
+from ..services import metrics
 from ..storage import repo_jobs, repo_pages
 from ..workers import handler, progress
-from . import completion
+from . import completion, dispatcher
 
 MAX_ATTEMPTS = 4
 POOL_SIZE = 24
@@ -28,12 +28,14 @@ def _bump_done(db, job_id):
 def _run_page(db, job, page_no, gate):
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            with gate:
-                handler.invoke(db, job, page_no, attempt, _NullGate())
+            handler.invoke(db, job, page_no, attempt, gate)
             return True
         except PermanentError:
             break
         except TransientError:
+            if attempt == MAX_ATTEMPTS:
+                break
+            metrics.incr("page.retry")
             time.sleep(0.01 * (2 ** (attempt - 1)))
     row = repo_pages.mark_failed(db, job.job_id, page_no)
     if row is not None:
@@ -41,18 +43,10 @@ def _run_page(db, job, page_no, gate):
     return False
 
 
-class _NullGate(object):
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-
 def start_and_wait(db, job, create=True):
     if create:
         repo_jobs.create(db, job)
-    gate = threading.Semaphore(vision.MAX_CONCURRENT)
+    gate = dispatcher.gate_for(job)
 
     def submit_all():
         with ThreadPoolExecutor(max_workers=POOL_SIZE) as pool:
